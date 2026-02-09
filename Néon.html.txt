@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<title>Plateformer Néon – Monde procédural</title>
+
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #02030a;
+  color: #fff;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100vh;
+  padding: 16px 0;
+}
+
+h1 {
+  margin-bottom: 6px;
+  font-size: 26px;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  text-shadow: 0 0 18px #7b5cff, 0 0 32px #ff4ecd;
+}
+
+.subtitle {
+  font-size: 12px;
+  opacity: 0.7;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+}
+
+#gameContainer {
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 0 40px rgba(0,0,0,0.9), 0 0 60px rgba(123,92,255,0.35);
+  border: 1px solid rgba(255,255,255,0.08);
+}
+
+canvas {
+  display: block;
+  background: radial-gradient(circle at 20% 0%, #2b2a72 0, #15162b 40%, #050816 100%);
+  image-rendering: pixelated;
+}
+
+#fxOverlay {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255,255,255,0.04) 0,
+    rgba(255,255,255,0.04) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+#ui {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.ui-pill {
+  background: rgba(5,8,22,0.9);
+  border-radius: 999px;
+  padding: 4px 10px;
+  border: 1px solid rgba(124,255,255,0.35);
+}
+
+#restartBtn {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 22px;
+  border-radius: 999px;
+  border: none;
+  background: linear-gradient(135deg, #7b5cff, #ff4ecd);
+  color: #050816;
+  font-weight: 600;
+  cursor: pointer;
+  display: none;
+}
+
+/* === CONTROLES TACTILES === */
+#touchControls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.touch-zone {
+  position: absolute;
+  bottom: 16px;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: rgba(123,92,255,0.25);
+  border: 1px solid rgba(255,255,255,0.25);
+  backdrop-filter: blur(4px);
+  pointer-events: auto;
+  display: none;
+}
+
+#btnLeft { left: 16px; }
+#btnRight { left: 96px; }
+#btnJump {
+  right: 16px;
+  width: 80px;
+  height: 80px;
+  background: rgba(255,78,205,0.3);
+}
+
+@media (max-width: 900px) {
+  .touch-zone { display: block; }
+}
+</style>
+</head>
+
+<body>
+<h1>Plateformer Néon</h1>
+<div class="subtitle">Monde procédural – Cristaux & gardiens</div>
+
+<div id="gameContainer">
+  <canvas id="game" width="960" height="540"></canvas>
+  <div id="fxOverlay"></div>
+
+  <div id="ui">
+    <div id="score" class="ui-pill">Cristaux : 0</div>
+    <div id="status" class="ui-pill">En exploration</div>
+  </div>
+
+  <button id="restartBtn">Nouveau monde</button>
+
+  <div id="touchControls">
+    <div id="btnLeft" class="touch-zone"></div>
+    <div id="btnRight" class="touch-zone"></div>
+    <div id="btnJump" class="touch-zone"></div>
+  </div>
+</div>
+
+<script>
+/* === SETUP === */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const scoreEl = document.getElementById("score");
+const statusEl = document.getElementById("status");
+const restartBtn = document.getElementById("restartBtn");
+const W = canvas.width;
+const H = canvas.height;
+
+const GRAVITY = 0.7;
+const MOVE_ACCEL = 1.7;
+const MOVE_SPEED_MAX = 7;
+const JUMP_FORCE = 15.5;
+const FRICTION = 0.82;
+const TILE_SIZE = 52;
+const LEVEL_LENGTH_TILES = 120;
+const GROUND_Y = H - TILE_SIZE * 2;
+
+const COYOTE_TIME = 0.12;
+const JUMP_BUFFER_TIME = 0.12;
+
+let keys = {};
+let lastTime = 0;
+let cameraX = 0;
+let score = 0;
+let gameOver = false;
+let levelSeed = Math.random();
+let coyoteTimer = 0;
+let jumpBufferTimer = 0;
+
+const player = { x:0,y:0,vx:0,vy:0,width:34,height:52,onGround:false };
+let platforms = [], crystals = [], enemies = [];
+
+/* === CLAVIER === */
+window.addEventListener("keydown", e=>{
+  const k=e.key.toLowerCase();
+  keys[k]=true;
+  if(e.code==="Space"){keys[" "]=true;jumpBufferTimer=JUMP_BUFFER_TIME;}
+});
+window.addEventListener("keyup", e=>{
+  const k=e.key.toLowerCase();
+  keys[k]=false;
+  if(e.code==="Space")keys[" "]=false;
+});
+
+/* === TACTILE === */
+function bindTouch(id,key){
+  const el=document.getElementById(id);
+  el.addEventListener("touchstart",e=>{
+    e.preventDefault();
+    if(key==="jump"){keys[" "]=true;jumpBufferTimer=JUMP_BUFFER_TIME;}
+    else keys[key]=true;
+  });
+  el.addEventListener("touchend",e=>{
+    e.preventDefault();
+    if(key==="jump")keys[" "]=false;
+    else keys[key]=false;
+  });
+}
+bindTouch("btnLeft","arrowleft");
+bindTouch("btnRight","arrowright");
+bindTouch("btnJump","jump");
+
+/* === RNG === */
+function makeRNG(seed){
+  let s=Math.floor(seed*1e9)||1;
+  return()=>((s^=s<<13,s^=s>>17,s^=s<<5),(s>>>0)/4294967296);
+}
+
+/* === LEVEL === */
+function generateLevel(){
+  const rand=makeRNG(levelSeed);
+  platforms=[];crystals=[];enemies=[];
+  score=0;gameOver=false;
+  statusEl.textContent="En exploration";
+  restartBtn.style.display="none";
+
+  for(let i=0;i<LEVEL_LENGTH_TILES;i++){
+    platforms.push({x:i*TILE_SIZE,y:GROUND_Y,width:TILE_SIZE,height:TILE_SIZE,type:"ground"});
+  }
+
+  let x=TILE_SIZE*3;
+  while(x<LEVEL_LENGTH_TILES*TILE_SIZE-TILE_SIZE*5){
+    x+=rand()<0.3?TILE_SIZE*(1+Math.floor(rand()*2)):0;
+    const w=TILE_SIZE*(2+Math.floor(rand()*4));
+    const y=GROUND_Y-TILE_SIZE*(2+Math.floor(rand()*3));
+    platforms.push({x,y,width:w,height:TILE_SIZE,type:"floating"});
+    crystals.push({x:x+w/2,y:y-20,collected:false});
+    x+=w+TILE_SIZE;
+  }
+
+  player.x=TILE_SIZE*2;
+  player.y=GROUND_Y-player.height;
+  player.vx=player.vy=0;
+  cameraX=0;
+}
+
+/* === UPDATE === */
+function update(dt){
+  if(gameOver)return;
+
+  if(coyoteTimer>0)coyoteTimer-=dt;
+  if(jumpBufferTimer>0)jumpBufferTimer-=dt;
+
+  let dir=0;
+  if(keys["arrowleft"]||keys["q"])dir--;
+  if(keys["arrowright"]||keys["d"])dir++;
+
+  player.vx+=dir*MOVE_ACCEL;
+  player.vx*=FRICTION;
+  player.vx=Math.max(-MOVE_SPEED_MAX,Math.min(MOVE_SPEED_MAX,player.vx));
+
+  if(jumpBufferTimer>0&&(player.onGround||coyoteTimer>0)){
+    player.vy=-JUMP_FORCE;
+    player.onGround=false;
+    jumpBufferTimer=0;
+  }
+
+  player.vy+=GRAVITY;
+  player.x+=player.vx;
+  player.y+=player.vy;
+
+  player.onGround=false;
+  for(const p of platforms){
+    if(player.x<p.x+p.width&&player.x+player.width>p.x&&player.y<p.y+p.height&&player.y+player.height>p.y){
+      if(player.vy>0){
+        player.y=p.y-player.height;
+        player.vy=0;
+        player.onGround=true;
+        coyoteTimer=COYOTE_TIME;
+      }
+    }
+  }
+
+  if(player.y>H+200){
+    gameOver=true;
+    statusEl.textContent="Tu es tombé";
+    restartBtn.style.display="block";
+  }
+
+  cameraX+=(player.x-cameraX-W/2)*0.1;
+  scoreEl.textContent="Cristaux : "+score;
+}
+
+/* === DRAW === */
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  ctx.translate(-cameraX,0);
+  ctx.fillStyle="#7b5cff";
+  ctx.fillRect(player.x,player.y,player.width,player.height);
+  ctx.restore();
+}
+
+/* === LOOP === */
+function loop(t){
+  const dt=(t-lastTime)/1000||0;
+  lastTime=t;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+restartBtn.onclick=()=>{levelSeed=Math.random();generateLevel();};
+generateLevel();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
